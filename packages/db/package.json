@@ -15,11 +15,10 @@
 	"dependencies": {
 		"@playfulprogramming/common": "workspace:*",
 		"drizzle-orm": "catalog:",
-		"pg": "^8.23.0"
+		"pg": "^8.23.1"
 	},
 	"devDependencies": {
 		"@types/pg": "^8.20.0",
-		"dotenv": "^17.4.2",
 		"drizzle-kit": "catalog:"
 	}
 }
