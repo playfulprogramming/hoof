@@ -27,7 +27,7 @@ test("fetches the expected information for a successful gist response", async ()
 			files: {
 				["A text file in a gist.txt"]: {
 					raw_url: "https://example.test/gist_content.txt",
-					language: "text",
+					language: "JSON with Comments",
 				},
 			},
 		}),
@@ -59,7 +59,6 @@ test("fetches the expected information for a successful gist response", async ()
 			"remote-gist/36fe5553219c05ea38bacf1c7396085b/ba740aee12d1372d510bae546448ff60",
 		filename: "A text file in a gist.txt",
 		gistId: "36fe5553219c05ea38bacf1c7396085b",
-		language: "text",
 	});
 });
 

@@ -1,0 +1,1 @@
+ALTER TABLE "url_metadata_gist_file" DROP COLUMN "language";
