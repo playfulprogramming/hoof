@@ -27,7 +27,6 @@ const GistSchema = Type.Object({
 		Type.Object({
 			filename: Type.String(),
 			contentUrl: Type.String(),
-			language: Type.String(),
 		}),
 		{
 			minItems: 1,
@@ -139,7 +138,6 @@ async function mapEmbedGist(
 		files: gistFiles.map((file) => ({
 			filename: file.filename,
 			contentUrl: createImageUrl(file.contentKey),
-			language: file.language,
 		})),
 	};
 }

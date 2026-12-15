@@ -97,6 +97,12 @@ export function createDbMock() {
 			urlMetadata: {
 				findFirst: vi.fn(),
 			},
+			urlMetadataGist: {
+				findFirst: vi.fn(),
+			},
+			urlMetadataGistFile: {
+				findMany: vi.fn(),
+			},
 			collections: {
 				findMany: vi.fn(),
 			},

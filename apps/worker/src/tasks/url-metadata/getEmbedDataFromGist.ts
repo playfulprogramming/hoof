@@ -71,12 +71,11 @@ export async function getEmbedDataFromGist(
 			.values(gistData)
 			.onConflictDoUpdate({ target: urlMetadataGist.gistId, set: gistData });
 
-		for (const [filename, file] of Object.entries(gistFiles)) {
+		for (const filename of Object.keys(gistFiles)) {
 			const gistFileData = {
 				gistId,
 				filename,
 				contentKey: getFileKey(filename),
-				language: file?.language ?? "text",
 			};
 
 			await tx

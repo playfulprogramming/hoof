@@ -21,7 +21,6 @@ export const urlMetadataGistFile = pgTable(
 			.references(() => urlMetadataGist.gistId, { onDelete: "cascade" }),
 		filename: varchar("filename", { length: 256 }).notNull(),
 		contentKey: varchar("content_key", { length: 256 }).notNull(),
-		language: varchar("language", { length: 16 }).notNull(),
 	},
 	(table) => [primaryKey({ columns: [table.gistId, table.filename] })],
 );

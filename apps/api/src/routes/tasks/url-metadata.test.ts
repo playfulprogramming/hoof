@@ -170,3 +170,61 @@ test("url-metadata re-runs the task if the fetchedAt date was 30+ days ago", asy
 	`);
 	expect(createJob).toBeCalledTimes(1);
 });
+
+test("url-metadata returns a stored gist embed", async () => {
+	const app = fastify();
+	app.register(urlMetadataRoutes);
+
+	vi.mocked(db.query.urlMetadata.findFirst).mockReturnValue({
+		url: "https://gist.github.com/crutchcorn/36fe5553219c05ea38bacf1c7396085b",
+		title: "A gist",
+		gistId: "36fe5553219c05ea38bacf1c7396085b",
+		embedType: "gist",
+		fetchedAt: new Date("2025-05-05"),
+		error: false,
+	} as never);
+
+	vi.mocked(db.query.urlMetadataGist.findFirst).mockReturnValue({
+		gistId: "36fe5553219c05ea38bacf1c7396085b",
+		username: "crutchcorn",
+		description: "This is a description of the gist.",
+	} as never);
+
+	vi.mocked(db.query.urlMetadataGistFile.findMany).mockReturnValue([
+		{
+			gistId: "36fe5553219c05ea38bacf1c7396085b",
+			filename: "tsconfig.json",
+			contentKey: "remote-gist/36fe5553219c05ea38bacf1c7396085b/test-file-key",
+		},
+	] as never);
+
+	const response = await app.inject({
+		method: "POST",
+		url: "/tasks/url-metadata",
+		body: {
+			url: "https://gist.github.com/crutchcorn/36fe5553219c05ea38bacf1c7396085b",
+		},
+	});
+
+	expect(response.statusCode).to.equal(200);
+	expect(response.json()).toMatchInlineSnapshot(`
+		{
+		  "embed": {
+		    "gist": {
+		      "description": "This is a description of the gist.",
+		      "files": [
+		        {
+		          "contentUrl": "https://s3_public_url.test/s3_bucket/remote-gist/36fe5553219c05ea38bacf1c7396085b/test-file-key",
+		          "filename": "tsconfig.json",
+		        },
+		      ],
+		      "username": "crutchcorn",
+		    },
+		    "type": "gist",
+		  },
+		  "error": false,
+		  "title": "A gist",
+		}
+	`);
+	expect(createJob).toBeCalledTimes(0);
+});
