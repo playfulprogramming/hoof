@@ -1,15 +1,33 @@
 import type { FastifyPluginAsync } from "fastify";
-import { db } from "@playfulprogramming/db";
+import { db, postTags, posts } from "@playfulprogramming/db";
 import { BRANCH_MAIN } from "@playfulprogramming/common";
+import {
+	and,
+	asc,
+	count,
+	desc,
+	eq,
+	inArray,
+	isNotNull,
+	isNull,
+	ne,
+	or,
+} from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { Type, type Static } from "typebox";
 import { createImageUrl } from "../../utils.ts";
 import { PostBaseSchema } from "./postBaseSchema.ts";
 import {
 	BranchQueryParamSchema,
+	branchFallbackCondition,
 	branchFallbackFilter,
 	branchesWithFallback,
 	pickBranchRows,
 } from "./common.ts";
+
+const RELATED_POSTS_LIMIT = 3;
+
+const currentPostTags = alias(postTags, "current_post_tags");
 
 const PostParamsSchema = Type.Object({
 	slug: Type.String(),
@@ -43,6 +61,13 @@ const PostResponseSchema = Type.Intersect(
 					slug: Type.String(),
 					versionName: Type.String(),
 					publishedAt: Type.String({ format: "date-time" }),
+				}),
+			),
+			relatedPosts: Type.Array(
+				Type.Object({
+					slug: Type.String(),
+					title: Type.String(),
+					authors: PostBaseSchema.properties.authors,
 				}),
 			),
 		}),
@@ -82,6 +107,19 @@ const PostResponseSchema = Type.Intersect(
 						slug: "example-post-rewrite",
 						versionName: "rewrite",
 						publishedAt: "2024-06-01T00:00:00.000Z",
+					},
+				],
+				relatedPosts: [
+					{
+						slug: "another-post",
+						title: "Another Post",
+						authors: [
+							{
+								id: "fennifith",
+								name: "James Fenn",
+								profileImageUrl: "https://example.test/profile.jpg",
+							},
+						],
 					},
 				],
 			},
@@ -150,7 +188,10 @@ const postRoutes: FastifyPluginAsync = async (fastify) => {
 				db.query.posts.findFirst({
 					where: { slug, locale, branch: postBranch },
 					columns: {
+						id: true,
 						slug: true,
+						collectionSlug: true,
+						groupId: true,
 						title: true,
 						description: true,
 						bannerImage: true,
@@ -244,6 +285,85 @@ const postRoutes: FastifyPluginAsync = async (fastify) => {
 				}),
 			);
 
+			// Rank other posts by how many tags they share with this one, then by
+			// newest. The left join keeps posts with no shared tags at a count of
+			// zero, so they fill the list when fewer than three posts share tags.
+			const currentPostTagList = db
+				.select({ tag: currentPostTags.tag })
+				.from(currentPostTags)
+				.where(eq(currentPostTags.postId, post.id));
+			const sharedTagCount = count(postTags.tag);
+			const rankedRows = await db
+				.select({ id: posts.id, slug: posts.slug, title: posts.title })
+				.from(posts)
+				.leftJoin(
+					postTags,
+					and(
+						eq(postTags.postId, posts.id),
+						inArray(postTags.tag, currentPostTagList),
+					),
+				)
+				.where(
+					and(
+						ne(posts.slug, post.slug),
+						eq(posts.locale, locale),
+						branchFallbackCondition(posts, branch, branchPostSlugs),
+						isNotNull(posts.publishedAt),
+						eq(posts.noindex, false),
+						post.collectionSlug
+							? or(
+									isNull(posts.collectionSlug),
+									ne(posts.collectionSlug, post.collectionSlug),
+								)
+							: undefined,
+						post.groupId
+							? or(isNull(posts.groupId), ne(posts.groupId, post.groupId))
+							: undefined,
+					),
+				)
+				.groupBy(posts.id)
+				.orderBy(desc(sharedTagCount), desc(posts.publishedAt), asc(posts.slug))
+				.limit(RELATED_POSTS_LIMIT);
+
+			const relatedAuthorRows =
+				rankedRows.length === 0
+					? []
+					: await db.query.posts.findMany({
+							columns: { id: true },
+							where: { id: { in: rankedRows.map((row) => row.id) } },
+							with: {
+								authors: {
+									columns: {
+										slug: true,
+										branch: true,
+										name: true,
+										profileImage: true,
+									},
+									where: { branch: relatedBranches },
+								},
+							},
+						});
+			const authorsByPostId = new Map(
+				relatedAuthorRows.map((row) => [row.id, row.authors]),
+			);
+
+			const relatedPostsResponse: PostResponse["relatedPosts"] = rankedRows.map(
+				(row) => ({
+					slug: row.slug,
+					title: row.title,
+					authors: pickBranchRows(
+						authorsByPostId.get(row.id) ?? [],
+						branch,
+					).map((author) => ({
+						id: author.slug,
+						name: author.name,
+						profileImageUrl: author.profileImage
+							? createImageUrl(author.profileImage)
+							: undefined,
+					})),
+				}),
+			);
+
 			const response: PostResponse = {
 				slug: post.slug,
 				title: post.title,
@@ -267,6 +387,7 @@ const postRoutes: FastifyPluginAsync = async (fastify) => {
 				})),
 				collection,
 				versions,
+				relatedPosts: relatedPostsResponse,
 			};
 
 			reply.code(200);
