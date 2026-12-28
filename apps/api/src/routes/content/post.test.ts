@@ -1,12 +1,78 @@
 import fastify, { type FastifyInstance } from "fastify";
 import postRoutes from "./post.ts";
-import { db } from "@playfulprogramming/db";
+import { db, postTags, posts } from "@playfulprogramming/db";
 import { BRANCH_MAIN } from "@playfulprogramming/common";
+import {
+	and,
+	asc,
+	count,
+	desc,
+	eq,
+	inArray,
+	isNotNull,
+	isNull,
+	ne,
+	notInArray,
+	or,
+	sql,
+} from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 
 const PR_BRANCH = "pull/42";
+const POST_ID = "post-id";
+
+const currentPostTags = alias(postTags, "current_post_tags");
+
+/**
+ * Mocks the two core-builder selects the route makes: the current post's tag
+ * subquery (selects `tag`) and the ranking query (resolves to `rows`).
+ */
+function mockRelatedPostsQuery(rows: unknown[]) {
+	const tagSubquery = sql`(current post tag subquery)`;
+	const subqueryWhere = vi.fn().mockReturnValue(tagSubquery);
+	const subqueryFrom = vi.fn().mockReturnValue({ where: subqueryWhere });
+
+	const limit = vi.fn().mockResolvedValue(rows);
+	const orderBy = vi.fn().mockReturnValue({ limit });
+	const groupBy = vi.fn().mockReturnValue({ orderBy });
+	const where = vi.fn().mockReturnValue({ groupBy });
+	const leftJoin = vi.fn().mockReturnValue({ where });
+	const from = vi.fn().mockReturnValue({ leftJoin });
+
+	vi.mocked(db.select).mockImplementation(((fields: object) =>
+		"tag" in fields ? { from: subqueryFrom } : { from }) as never);
+
+	return {
+		tagSubquery,
+		subqueryFrom,
+		subqueryWhere,
+		from,
+		leftJoin,
+		where,
+		groupBy,
+		orderBy,
+		limit,
+	};
+}
+
+/** The conditions every related-posts query has, for the example post on main. */
+function baseRelatedPostsConditions(
+	branchCondition = eq(posts.branch, BRANCH_MAIN),
+) {
+	return [
+		ne(posts.slug, "example-post"),
+		eq(posts.locale, "en"),
+		branchCondition,
+		isNotNull(posts.publishedAt),
+		eq(posts.noindex, false),
+	];
+}
 
 function createPostRow(overrides: Record<string, unknown> = {}) {
 	return {
+		id: POST_ID,
+		collectionSlug: null,
+		groupId: null,
 		slug: "example-post",
 		title: "Example Post",
 		description: "An example post",
@@ -30,6 +96,10 @@ describe("Post Routes Tests", () => {
 
 	afterAll(async () => {
 		await app.close();
+	});
+
+	beforeEach(() => {
+		mockRelatedPostsQuery([]);
 	});
 
 	describe("/content/post/:slug", () => {
@@ -103,6 +173,7 @@ describe("Post Routes Tests", () => {
 				  },
 				  "description": "The second chapter",
 				  "publishedAt": "2024-01-15T00:00:00.000Z",
+				  "relatedPosts": [],
 				  "slug": "chapter-two",
 				  "socialImageUrl": "https://s3_public_url.test/s3_bucket/content/social.png",
 				  "title": "Chapter Two",
@@ -150,6 +221,7 @@ describe("Post Routes Tests", () => {
 				  ],
 				  "description": "A post with no collection",
 				  "publishedAt": "2024-01-15T00:00:00.000Z",
+				  "relatedPosts": [],
 				  "slug": "standalone-post",
 				  "title": "Standalone Post",
 				  "versions": [],
@@ -619,6 +691,267 @@ describe("Post Routes Tests", () => {
 				slug: "example-collection",
 				title: "PR Collection",
 				chapters: [{ slug: "chapter-one", title: "Chapter One" }],
+			});
+		});
+
+		describe("relatedPosts", () => {
+			test("ranks other posts by shared tag count, then newest, and returns up to three in that order", async () => {
+				const chain = mockRelatedPostsQuery([
+					{ id: "id-a", slug: "two-shared-tags", title: "Two Shared Tags" },
+					{ id: "id-b", slug: "one-shared-tag", title: "One Shared Tag" },
+					{ id: "id-c", slug: "newest-unrelated", title: "Newest Unrelated" },
+				]);
+				vi.mocked(db.query.posts.findFirst).mockResolvedValue(
+					createPostRow() as never,
+				);
+				// Returned out of ranking order, so the response order must come from the ranking query.
+				vi.mocked(db.query.posts.findMany).mockResolvedValue([
+					{ id: "id-c", authors: [] },
+					{
+						id: "id-a",
+						authors: [
+							{
+								slug: "crutchcorn",
+								branch: BRANCH_MAIN,
+								name: "Corbin Crutchley",
+								profileImage: "content/profile.png",
+							},
+						],
+					},
+					{
+						id: "id-b",
+						authors: [
+							{
+								slug: "fennifith",
+								branch: BRANCH_MAIN,
+								name: "James Fenn",
+								profileImage: null,
+							},
+						],
+					},
+				] as never);
+
+				const response = await app.inject({
+					method: "GET",
+					url: "/content/post/example-post",
+					query: { locale: "en" },
+				});
+
+				expect(response.statusCode).toBe(200);
+				expect(chain.subqueryFrom).toHaveBeenCalledWith(currentPostTags);
+				expect(chain.subqueryWhere).toHaveBeenCalledWith(
+					eq(currentPostTags.postId, POST_ID),
+				);
+				expect(chain.from).toHaveBeenCalledWith(posts);
+				expect(chain.groupBy).toHaveBeenCalledWith(posts.id);
+				expect(chain.orderBy).toHaveBeenCalledWith(
+					desc(count(postTags.tag)),
+					desc(posts.publishedAt),
+					asc(posts.slug),
+				);
+				expect(chain.limit).toHaveBeenCalledWith(3);
+				expect(response.json().relatedPosts).toEqual([
+					{
+						slug: "two-shared-tags",
+						title: "Two Shared Tags",
+						authors: [
+							{
+								id: "crutchcorn",
+								name: "Corbin Crutchley",
+								profileImageUrl:
+									"https://s3_public_url.test/s3_bucket/content/profile.png",
+							},
+						],
+					},
+					{
+						slug: "one-shared-tag",
+						title: "One Shared Tag",
+						authors: [{ id: "fennifith", name: "James Fenn" }],
+					},
+					{ slug: "newest-unrelated", title: "Newest Unrelated", authors: [] },
+				]);
+			});
+
+			test("left joins only the shared tags, so posts with none still rank at zero and fill the list", async () => {
+				const chain = mockRelatedPostsQuery([
+					{ id: "id-a", slug: "one-shared-tag", title: "One Shared Tag" },
+					{ id: "id-b", slug: "newest-unrelated", title: "Newest Unrelated" },
+					{ id: "id-c", slug: "older-unrelated", title: "Older Unrelated" },
+				]);
+				vi.mocked(db.query.posts.findFirst).mockResolvedValue(
+					createPostRow() as never,
+				);
+				vi.mocked(db.query.posts.findMany).mockResolvedValue([] as never);
+
+				const response = await app.inject({
+					method: "GET",
+					url: "/content/post/example-post",
+					query: { locale: "en" },
+				});
+
+				expect(response.statusCode).toBe(200);
+				expect(chain.leftJoin).toHaveBeenCalledWith(
+					postTags,
+					and(
+						eq(postTags.postId, posts.id),
+						inArray(postTags.tag, chain.tagSubquery),
+					),
+				);
+				expect(
+					response
+						.json()
+						.relatedPosts.map((post: { slug: string }) => post.slug),
+				).toEqual(["one-shared-tag", "newest-unrelated", "older-unrelated"]);
+			});
+
+			test("excludes the current post, other locales, unpublished posts, and noindex posts", async () => {
+				const chain = mockRelatedPostsQuery([]);
+				vi.mocked(db.query.posts.findFirst).mockResolvedValue(
+					createPostRow() as never,
+				);
+
+				await app.inject({
+					method: "GET",
+					url: "/content/post/example-post",
+					query: { locale: "en" },
+				});
+
+				expect(chain.where).toHaveBeenCalledWith(
+					and(...baseRelatedPostsConditions()),
+				);
+			});
+
+			test("excludes posts in the same collection", async () => {
+				const chain = mockRelatedPostsQuery([]);
+				vi.mocked(db.query.posts.findFirst).mockResolvedValue(
+					createPostRow({ collectionSlug: "example-collection" }) as never,
+				);
+
+				await app.inject({
+					method: "GET",
+					url: "/content/post/example-post",
+					query: { locale: "en" },
+				});
+
+				expect(chain.where).toHaveBeenCalledWith(
+					and(
+						...baseRelatedPostsConditions(),
+						or(
+							isNull(posts.collectionSlug),
+							ne(posts.collectionSlug, "example-collection"),
+						),
+					),
+				);
+			});
+
+			test("excludes other versions of the post in the same group", async () => {
+				const chain = mockRelatedPostsQuery([]);
+				vi.mocked(db.query.posts.findFirst).mockResolvedValue(
+					createPostRow({ groupId: "group-id" }) as never,
+				);
+
+				await app.inject({
+					method: "GET",
+					url: "/content/post/example-post",
+					query: { locale: "en" },
+				});
+
+				expect(chain.where).toHaveBeenCalledWith(
+					and(
+						...baseRelatedPostsConditions(),
+						or(isNull(posts.groupId), ne(posts.groupId, "group-id")),
+					),
+				);
+			});
+
+			test("follows the branch fallback rules and prefers the requested branch's authors", async () => {
+				const chain = mockRelatedPostsQuery([
+					{ id: "id-a", slug: "related-post", title: "Related Post" },
+				]);
+				vi.mocked(db.query.posts.findFirst).mockResolvedValue(
+					createPostRow() as never,
+				);
+				vi.mocked(db.query.posts.findMany)
+					.mockResolvedValueOnce([{ slug: "edited-post" }] as never)
+					.mockResolvedValueOnce([
+						{
+							id: "id-a",
+							authors: [
+								{
+									slug: "crutchcorn",
+									branch: BRANCH_MAIN,
+									name: "Main Name",
+									profileImage: null,
+								},
+								{
+									slug: "crutchcorn",
+									branch: PR_BRANCH,
+									name: "PR Name",
+									profileImage: null,
+								},
+							],
+						},
+					] as never);
+
+				const response = await app.inject({
+					method: "GET",
+					url: "/content/post/example-post",
+					query: { locale: "en", branch: PR_BRANCH },
+				});
+
+				expect(response.statusCode).toBe(200);
+				expect(chain.where).toHaveBeenCalledWith(
+					and(
+						...baseRelatedPostsConditions(
+							or(
+								eq(posts.branch, PR_BRANCH),
+								and(
+									eq(posts.branch, BRANCH_MAIN),
+									notInArray(posts.slug, ["edited-post"]),
+								),
+							),
+						),
+					),
+				);
+				expect(db.query.posts.findMany).toHaveBeenLastCalledWith({
+					columns: { id: true },
+					where: { id: { in: ["id-a"] } },
+					with: {
+						authors: {
+							columns: {
+								slug: true,
+								branch: true,
+								name: true,
+								profileImage: true,
+							},
+							where: { branch: { in: [PR_BRANCH, BRANCH_MAIN] } },
+						},
+					},
+				});
+				expect(response.json().relatedPosts).toEqual([
+					{
+						slug: "related-post",
+						title: "Related Post",
+						authors: [{ id: "crutchcorn", name: "PR Name" }],
+					},
+				]);
+			});
+
+			test("returns an empty list and skips the authors query when no other posts match", async () => {
+				mockRelatedPostsQuery([]);
+				vi.mocked(db.query.posts.findFirst).mockResolvedValue(
+					createPostRow() as never,
+				);
+
+				const response = await app.inject({
+					method: "GET",
+					url: "/content/post/example-post",
+					query: { locale: "en" },
+				});
+
+				expect(response.statusCode).toBe(200);
+				expect(response.json().relatedPosts).toEqual([]);
+				expect(db.query.posts.findMany).not.toHaveBeenCalled();
 			});
 		});
 	});
